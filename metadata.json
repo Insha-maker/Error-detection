@@ -1,0 +1,6 @@
+{
+  "name": "ReceiptGuard",
+  "description": "Instant AI forensic verification tool that detects fake or tampered mobile payment screenshots using Gemini multimodal vision.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
