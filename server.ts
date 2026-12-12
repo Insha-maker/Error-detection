@@ -5,6 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { ForensicScanResult, RiskLevel } from './src/types/forensic.ts';
+import {
+  appendAuditLog,
+  DEFAULT_LOG_FILE_PATH,
+  readRecentAuditLogs,
+} from './src/utils/auditLogger.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -143,11 +148,24 @@ async function createServer() {
         typeof body.expectedRecipient === 'string' ? body.expectedRecipient.trim() : '';
 
       if (!imageBase64) {
+        await appendAuditLog({
+          event: 'FORENSIC_SCAN_REJECTED',
+          statusCode: 400,
+          durationMs: Date.now() - startedAt,
+          error: 'Receipt image data is required.',
+        }).catch(() => {});
         res.status(400).json({ error: 'Receipt image data is required.' });
         return;
       }
 
       if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+        await appendAuditLog({
+          event: 'FORENSIC_SCAN_REJECTED',
+          statusCode: 400,
+          durationMs: Date.now() - startedAt,
+          mimeType,
+          error: 'Unsupported image format.',
+        }).catch(() => {});
         res.status(400).json({
           error: 'Unsupported image format. Please upload a PNG, JPG, or WEBP screenshot.',
         });
@@ -155,6 +173,13 @@ async function createServer() {
       }
 
       if (!expectedAmount || !expectedRecipient) {
+        await appendAuditLog({
+          event: 'FORENSIC_SCAN_REJECTED',
+          statusCode: 400,
+          durationMs: Date.now() - startedAt,
+          mimeType,
+          error: 'Both Expected Amount and Expected Recipient are required.',
+        }).catch(() => {});
         res.status(400).json({
           error: 'Both Expected Amount and Expected Recipient are required.',
         });
@@ -235,11 +260,28 @@ async function createServer() {
         action_advice: String(parsed.action_advice ?? 'VERIFY CAREFULLY'),
       };
 
+      const durationMs = Date.now() - startedAt;
+
+      await appendAuditLog({
+        event: 'FORENSIC_SCAN_SUCCESS',
+        statusCode: 200,
+        durationMs,
+        mimeType,
+        imageBytes: Buffer.byteLength(imageBase64, 'base64'),
+        expectedAmount,
+        expectedRecipient,
+        riskLevel: normalizedResult.risk_level,
+        riskScore: normalizedResult.risk_score,
+        transactionId: normalizedResult.extracted.transaction_id,
+        redFlagsCount: normalizedResult.red_flags.length,
+        model: MODEL_NAME,
+      }).catch(() => {});
+
       res.json({
         result: normalizedResult,
         telemetry: {
           model: MODEL_NAME,
-          durationMs: Date.now() - startedAt,
+          durationMs,
           timestamp: new Date().toISOString(),
         },
       });
@@ -248,7 +290,32 @@ async function createServer() {
         error instanceof Error ? error.message : 'Unexpected forensic scan failure.';
       const status =
         message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
+      await appendAuditLog({
+        event: 'FORENSIC_SCAN_ERROR',
+        statusCode: status,
+        durationMs: Date.now() - startedAt,
+        error: message,
+      }).catch(() => {});
       res.status(status).json({ error: message });
+    }
+  });
+
+  app.get('/api/audit-log', async (req: Request, res: Response) => {
+    try {
+      const rawLimit = Number(req.query.limit);
+      const limit = Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(200, Math.floor(rawLimit)))
+        : 50;
+      const entries = await readRecentAuditLogs(limit);
+      res.json({
+        logFile: path.relative(process.cwd(), DEFAULT_LOG_FILE_PATH),
+        count: entries.length,
+        entries,
+      });
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Failed to read audit log file.';
+      res.status(500).json({ error: message });
     }
   });
 
@@ -276,6 +343,11 @@ async function createServer() {
 
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
+    void appendAuditLog({
+      event: 'SERVER_START',
+      statusCode: 200,
+      port,
+    }).catch(() => {});
     console.log(`ReceiptGuard server listening on http://0.0.0.0:${port}`);
   });
 }

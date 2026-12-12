@@ -90,8 +90,12 @@ ReceiptGuard combines multimodal visual inspection on the server with determinis
     └── utils/
         ├── receiptGenerator.ts        # Offscreen HTML5 Canvas generators for the 3 demo presets
         ├── forensicGuardrail.ts       # Pure replay detection, context mismatch, & verdict styling logic
-        └── forensicGuardrail.test.ts  # Deterministic unit tests for guardrail functions
+        ├── forensicGuardrail.test.ts  # Deterministic unit tests for guardrail functions
+        ├── auditLogger.ts             # NDJSON audit log writer, key redaction, & tail reader
+        └── auditLogger.test.ts        # Unit tests for audit logging and redaction
 ```
+
+> Runtime audit logs are written automatically to `logs/receiptguard.log` (gitignored via `*.log`).
 
 ---
 
@@ -196,6 +200,36 @@ ReceiptGuard combines multimodal visual inspection on the server with determinis
 - `500 Internal Server Error`: `GEMINI_API_KEY` is missing or invalid on the server.
 - `502 Bad Gateway`: Upstream Gemini API failure or malformed/empty response.
 
+### Audit Logfile & Inspection Endpoint (`GET /api/audit-log`)
+
+Every server startup and forensic scan attempt appends a structured NDJSON line to `logs/receiptguard.log` via `src/utils/auditLogger.ts`:
+
+- **Events logged:** `SERVER_START`, `FORENSIC_SCAN_SUCCESS`, `FORENSIC_SCAN_REJECTED`, `FORENSIC_SCAN_ERROR`.
+- **Privacy & secret safety:** Raw base64 image payloads and API keys are never written to disk; error strings are sanitized with `redactSensitiveText()`.
+
+Example `logs/receiptguard.log` line:
+
+```json
+{"timestamp":"2026-12-12T10:38:08.234Z","event":"FORENSIC_SCAN_SUCCESS","statusCode":200,"durationMs":5957,"mimeType":"image/png","imageBytes":68412,"expectedAmount":"5,000","expectedRecipient":"Ali Traders","riskLevel":"LOW","riskScore":0,"transactionId":"TXN-89420194","redFlagsCount":0,"model":"gemini-4-hydrogen"}
+```
+
+- **Tail endpoint:** `GET /api/audit-log?limit=50` returns up to `200` recent entries:
+
+```json
+{
+  "logFile": "logs/receiptguard.log",
+  "count": 1,
+  "entries": [
+    {
+      "timestamp": "2026-12-12T10:38:08.234Z",
+      "event": "SERVER_START",
+      "statusCode": 200,
+      "port": 3000
+    }
+  ]
+}
+```
+
 ---
 
 ## 8. Gemini Multimodal Vision Configuration
@@ -287,11 +321,12 @@ APP_URL="MY_APP_URL"
 
 ## 12. Testing, Linting & Production Build
 
-- **Run Deterministic Guardrail Unit Tests (`node:test`):**
+- **Run All Unit Tests (`node:test`, 10 tests total):**
   ```bash
-  npx --yes tsx --test src/utils/forensicGuardrail.test.ts
+  npx --yes tsx --test src/utils/forensicGuardrail.test.ts src/utils/auditLogger.test.ts
   ```
-  Covers Transaction ID normalization/validation, numeric amount parsing, clean scan pass-through, duplicate Transaction ID replay detection, expected amount mismatch, and recipient mismatch (7 test cases).
+  - `forensicGuardrail.test.ts` (7 tests): Transaction ID normalization/validation, numeric amount parsing, clean scan pass-through, duplicate Transaction ID replay detection, expected amount mismatch, and recipient mismatch.
+  - `auditLogger.test.ts` (3 tests): API key redaction in error strings, structured log entry generation, and NDJSON file append/tail reads.
 
 - **TypeScript Type Checking:**
   ```bash
@@ -303,7 +338,7 @@ APP_URL="MY_APP_URL"
   npm run build
   NODE_ENV=production npm start
   ```
-  `vite build` compiles the client SPA into `dist/`, and `node server.ts` serves both the `/api/forensic-scan` endpoint and static production assets on port `3000`.
+  `vite build` compiles the client SPA into `dist/`, and `node server.ts` serves `/api/forensic-scan`, `/api/audit-log`, and static production assets on port `3000`.
 
 ---
 
@@ -311,5 +346,6 @@ APP_URL="MY_APP_URL"
 
 - **Server-Side AI Execution:** All `@google/genai` SDK calls execute inside Express (`server.ts`); the browser only communicates with `/api/forensic-scan`.
 - **Strict Input Validation:** File uploads and API requests enforce an explicit `image/png`, `image/jpeg`, `image/webp` MIME allowlist and `16mb` JSON payload ceiling.
+- **Sanitized Audit Logging:** `logs/receiptguard.log` records metadata and verdicts only—never base64 image payloads or credentials—and redacts any key-like patterns via `redactSensitiveText()`.
 - **No Silent Mock Fallbacks:** Missing API keys or upstream Gemini errors propagate directly as structured HTTP `500`/`502` responses displayed in the UI alert banner.
 - **Human-in-the-Loop Policy:** AI screenshot forensics are a fraud-screening layer; sellers are always advised in the UI to verify actual settled funds inside their official banking or mobile wallet application before releasing goods.
